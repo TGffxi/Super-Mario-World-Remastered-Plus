@@ -1,0 +1,75 @@
+name: Android ROM picker APK
+
+on:
+  push:
+    branches: [android-rom-picker]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Godot and Android export template
+        run: |
+          cd "$RUNNER_TEMP"
+          release=https://github.com/godotengine/godot-builds/releases/download/4.6.1-stable
+          editor=Godot_v4.6.1-stable_linux.x86_64
+          templates=Godot_v4.6.1-stable_export_templates.tpz
+          curl --fail --location --retry 3 --remote-name "$release/$editor.zip"
+          curl --fail --location --retry 3 --remote-name "$release/$templates"
+          echo "cecd0cb6b55e931318a9d7237dc4197d69ea914966787a454808523626e2789f  $editor.zip" | sha256sum --check
+          echo "e6d372afd4fdfaae9571eb5e3568afcd96ce6db9a569244034154faf0ac69875  $templates" | sha256sum --check
+          unzip -q "$editor.zip"
+          install -m 755 "$editor" "$RUNNER_TEMP/godot"
+          template_dir="${XDG_DATA_HOME:-$HOME/.local/share}/godot/export_templates/4.6.1.stable"
+          mkdir -p "$template_dir"
+          unzip -p "$templates" templates/android_debug.apk > "$template_dir/android_debug.apk"
+
+      - name: Configure SDK and Android test signing
+        run: |
+          sdkmanager --install "platform-tools" "build-tools;35.0.1" "platforms;android-35"
+          config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/godot"
+          mkdir -p "$config_dir"
+          cat > "$config_dir/editor_settings-4.6.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          EOF
+          keytool -genkeypair -keystore "$RUNNER_TEMP/android-debug.keystore" \
+            -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"
+
+      - name: Export and verify the arm64 APK
+        env:
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: ${{ runner.temp }}/android-debug.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+        run: |
+          "$RUNNER_TEMP/godot" --headless --editor --import
+          apk="$RUNNER_TEMP/SMW-Remastered-Plus-ROM-Picker-arm64.apk"
+          "$RUNNER_TEMP/godot" --headless --export-debug Android "$apk"
+          "$ANDROID_HOME/build-tools/35.0.1/apksigner" verify --verbose "$apk"
+          "$ANDROID_HOME/build-tools/35.0.1/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "package: name='com.example.supermarioworldremasteredplus.rompicker'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/apk-badging.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SMW-Remastered-Plus-ROM-Picker-arm64
+          path: ${{ runner.temp }}/SMW-Remastered-Plus-ROM-Picker-arm64.apk
+          if-no-files-found: error
